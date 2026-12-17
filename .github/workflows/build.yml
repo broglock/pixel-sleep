@@ -1,0 +1,55 @@
+name: Build APKs
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # The repo carries no gradle-wrapper.jar, so Gradle comes from here
+      # rather than from gradlew. The version matches gradle-wrapper.properties.
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.13"
+
+      - name: Build both modules in one run
+        # One invocation, so both APKs are signed with the same debug key.
+        # The Data Layer will not connect a phone and watch app whose
+        # signatures differ, and each runner generates a fresh debug key.
+        run: gradle :wear:assembleDebug :mobile:assembleDebug --stacktrace
+
+      - name: Check both APKs share a package name and signing certificate
+        run: |
+          set -euo pipefail
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          W=wear/build/outputs/apk/debug/wear-debug.apk
+          M=mobile/build/outputs/apk/debug/mobile-debug.apk
+          wp=$("$BT/aapt2" dump badging "$W" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
+          mp=$("$BT/aapt2" dump badging "$M" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
+          ws=$("$BT/apksigner" verify --print-certs "$W" | grep -m1 'SHA-256')
+          ms=$("$BT/apksigner" verify --print-certs "$M" | grep -m1 'SHA-256')
+          echo "wear   $wp  $ws"
+          echo "mobile $mp  $ms"
+          test "$wp" = "$mp" || { echo "package names differ"; exit 1; }
+          test "$ws" = "$ms" || { echo "signing certificates differ"; exit 1; }
+          echo "Data Layer identity OK"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pixel-sleep-apks
+          path: |
+            wear/build/outputs/apk/debug/wear-debug.apk
+            mobile/build/outputs/apk/debug/mobile-debug.apk
+          retention-days: 30

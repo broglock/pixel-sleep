@@ -1,0 +1,20 @@
+# Recordings and reports are personal health data and never leave this PC.
+data/
+reports/
+
+# Build output
+build/
+.gradle/
+local.properties
+*.apk
+*.aab
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
