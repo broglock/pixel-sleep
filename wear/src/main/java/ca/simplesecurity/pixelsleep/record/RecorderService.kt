@@ -47,6 +47,7 @@ class RecorderService : Service(), SensorEventListener {
         @Volatile var ppgSamples: Long = 0L; private set
         @Volatile var accelSamples: Long = 0L; private set
         @Volatile var hrSamples: Long = 0L; private set
+        @Volatile var hrxSamples: Long = 0L; private set
         @Volatile var lastHeartRate: Float = 0f; private set
         @Volatile var ppgChannels: Int = 0; private set
         @Volatile var bytesOnDisk: Long = 0L; private set
@@ -77,6 +78,8 @@ class RecorderService : Service(), SensorEventListener {
     private var ppg: Sensor? = null
     private var accel: Sensor? = null
     private var hr: Sensor? = null
+    private var hrx: Sensor? = null
+    private var hrxWidth = 0
 
     private var declaredPpgChannels = 0
     private var lastSizeCheckMs = 0L
@@ -136,6 +139,7 @@ class RecorderService : Service(), SensorEventListener {
 
         accel = SensorCatalog.findAccelerometer(sensorManager)
         hr = SensorCatalog.findHeartRate(sensorManager)
+        hrx = SensorCatalog.findHeartRateExtended(sensorManager)
         ppg = if (withPpg) SensorCatalog.findPpg(sensorManager, Prefs(this).ppgSensorKey) else null
 
         val registered = ArrayList<String>()
@@ -155,6 +159,15 @@ class RecorderService : Service(), SensorEventListener {
                 registered.add("hr:${it.name}")
             }
             w.putMeta("hr_sensor", SensorCatalog.describe(it))
+        }
+
+        hrx?.let {
+            hrxWidth = 0
+            w.openStream("hrx", "${it.name} | ${it.stringType} | layout undocumented")
+            if (sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_FASTEST, 0, handler)) {
+                registered.add("hrx:${it.name}")
+            }
+            w.putMeta("hrx_sensor", SensorCatalog.describe(it))
         }
 
         ppg?.let {
@@ -193,6 +206,7 @@ class RecorderService : Service(), SensorEventListener {
         ppgSamples = 0
         accelSamples = 0
         hrSamples = 0
+        hrxSamples = 0
         bytesOnDisk = 0
         ppgChannels = 0
         sessionId = w.sessionId
@@ -236,6 +250,14 @@ class RecorderService : Service(), SensorEventListener {
             accel -> {
                 w.write("accel", event, 3)
                 accelSamples = w.count("accel")
+            }
+            hrx -> {
+                if (hrxWidth == 0) {
+                    hrxWidth = event.values.size
+                    w.putMeta("hrx_width", hrxWidth)
+                }
+                w.write("hrx", event, hrxWidth)
+                hrxSamples = w.count("hrx")
             }
             hr -> {
                 w.write("hr", event, 1)

@@ -15,6 +15,13 @@ object SensorCatalog {
     const val PPG_STRING_TYPE = "com.google.wear.sensor.ppg"
     const val ECG_STRING_TYPE = "com.google.sensor.ecg"
 
+    /**
+     * Google's extended heart-rate stream. Guarded only by READ_HEART_RATE,
+     * unlike the raw PPG. Its event layout is undocumented, so every value is
+     * recorded and the analysis works out what each column holds.
+     */
+    const val HR_EXTENDED_STRING_TYPE = "com.google.sensor.heart_rate_extended"
+
     /** Vendor sensor types start here. */
     private const val VENDOR_TYPE_BASE = 65536
 
@@ -65,6 +72,12 @@ object SensorCatalog {
             s.type >= VENDOR_TYPE_BASE && s.name.lowercase().contains("ecg")
         }
     }
+
+    /** Non-wake-up variant first; the wake-up one is only needed if batching. */
+    fun findHeartRateExtended(sm: SensorManager): Sensor? =
+        all(sm).filter { it.stringType == HR_EXTENDED_STRING_TYPE }
+            .sortedBy { it.isWakeUpSensor }
+            .firstOrNull()
 
     fun findHeartRate(sm: SensorManager): Sensor? =
         sm.getDefaultSensor(Sensor.TYPE_HEART_RATE)

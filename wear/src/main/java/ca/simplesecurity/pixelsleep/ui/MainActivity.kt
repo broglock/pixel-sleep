@@ -147,9 +147,9 @@ class MainActivity : Activity() {
             val mins = (System.currentTimeMillis() - RecorderService.startedAtMs) / 60000
             val mb = RecorderService.bytesOnDisk / (1024.0 * 1024.0)
             String.format(
-                "Recording %d min\n%.1f MB  %d ch\nPPG %d  HR %.0f bpm",
-                mins, mb, RecorderService.ppgChannels,
-                RecorderService.ppgSamples, RecorderService.lastHeartRate
+                "Recording %d min\n%.1f MB\nHR %.0f bpm  n=%d\nHRX n=%d  PPG n=%d",
+                mins, mb, RecorderService.lastHeartRate, RecorderService.hrSamples,
+                RecorderService.hrxSamples, RecorderService.ppgSamples
             )
         } else {
             "Idle"
@@ -193,7 +193,8 @@ class MainActivity : Activity() {
      * find red, infrared and green. Keep the watch still and snug meanwhile.
      */
     private fun probeChannels() {
-        val candidates = SensorCatalog.ppgCandidates(sensorManager)
+        val candidates = SensorCatalog.ppgCandidates(sensorManager) +
+            listOfNotNull(SensorCatalog.findHeartRateExtended(sensorManager))
         if (candidates.isEmpty()) {
             show("No PPG-like sensor on this device.")
             return
@@ -257,13 +258,24 @@ class MainActivity : Activity() {
                 report.append(if (it.sensor.isWakeUpSensor) " (wake)" else "")
                 report.append("\n  ").append(it.sensor.stringType)
                 report.append("\n  events=").append(it.events)
-                report.append(String.format(" rate=%.0fHz width=%d\n", it.rateHz(), it.width))
+                report.append(String.format(" rate=%.2fHz width=%d\n", it.rateHz(), it.width))
+                // For the extended heart-rate stream, show the last few events
+                // whole: its column layout is what we need to learn.
+                if (it.sensor.stringType == SensorCatalog.HR_EXTENDED_STRING_TYPE) {
+                    it.buffer.takeLast(3).forEach { v ->
+                        report.append("  [").append(v.joinToString(" ") {
+                            x -> if (x == x.toLong().toFloat()) x.toLong().toString() else String.format("%.3f", x)
+                        }).append("]\n")
+                    }
+                }
             }
 
-            val best = taps.filter { it.events >= 64 }.maxByOrNull { it.events }
+            val best = taps.filter {
+                it.events >= 64 && it.sensor.stringType != SensorCatalog.HR_EXTENDED_STRING_TYPE
+            }.maxByOrNull { it.events }
             if (best == null) {
-                show("No PPG events from any sensor.\n\n$report\n" + permissionSummary() +
-                    "\nWatch on wrist? Green lights on underside?")
+                show("No raw PPG (locked to Google's apps on this firmware).\n\n$report\n" +
+                    permissionSummary())
                 return@postDelayed
             }
 

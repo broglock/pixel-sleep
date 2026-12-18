@@ -102,7 +102,7 @@ def load(path: str | Path) -> Session:
     meta = json.loads(meta_file.read_text()) if meta_file.exists() else {}
     sess = Session(path=p, meta=meta)
 
-    for name in ("ppg", "accel", "hr"):
+    for name in ("ppg", "accel", "hr", "hrx"):
         f = p / f"{name}.csv.gz"
         if f.exists():
             sess.streams[name] = _read_csv_gz(f, name)
