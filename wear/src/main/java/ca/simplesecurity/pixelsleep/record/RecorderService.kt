@@ -136,7 +136,7 @@ class RecorderService : Service(), SensorEventListener {
 
         accel = SensorCatalog.findAccelerometer(sensorManager)
         hr = SensorCatalog.findHeartRate(sensorManager)
-        ppg = if (withPpg) SensorCatalog.findPpg(sensorManager) else null
+        ppg = if (withPpg) SensorCatalog.findPpg(sensorManager, Prefs(this).ppgSensorKey) else null
 
         val registered = ArrayList<String>()
 
@@ -163,8 +163,10 @@ class RecorderService : Service(), SensorEventListener {
             // and let the first event confirm it.
             declaredPpgChannels = 0
             w.openStream("ppg", "${it.name} | raw optical slots, order undocumented")
-            val delayUs = if (it.minDelay > 0) it.minDelay else 10_000
-            if (sensorManager.registerListener(this, it, delayUs, handler)) {
+            // Fastest rate and no batching, as in the implementation confirmed
+            // on Pixel Watch 5. The hardware decides the real rate (~100 Hz).
+            val delayUs = SensorManager.SENSOR_DELAY_FASTEST
+            if (sensorManager.registerListener(this, it, delayUs, 0, handler)) {
                 registered.add("ppg:${it.name}")
             } else {
                 lastError = "PPG sensor found but registerListener refused it"

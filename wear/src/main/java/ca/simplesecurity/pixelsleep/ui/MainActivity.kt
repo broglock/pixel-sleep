@@ -43,8 +43,8 @@ class MainActivity : Activity() {
 
         binding.btnStart.setOnClickListener {
             if (!hasBodySensors()) {
-                binding.detail.text = "Body sensor permission not granted. " +
-                    "Grant it in Settings > Apps > Pixel Sleep > Permissions, then reopen."
+                show("Body sensor permission not granted. " +
+                    "Grant it in Settings > Apps > Pixel Sleep > Permissions, then reopen.")
                 requestPermissions()
                 return@setOnClickListener
             }
@@ -71,17 +71,19 @@ class MainActivity : Activity() {
         super.onPause()
     }
 
+    /** The permission that grants body sensors, raw PPG included, on this platform. */
+    private val sensorPermission: String
+        get() = if (Build.VERSION.SDK_INT >= 36) {
+            "android.permission.health.READ_HEART_RATE"
+        } else {
+            Manifest.permission.BODY_SENSORS
+        }
+
     private fun requestPermissions() {
         val wanted = ArrayList<String>()
-        wanted.add(Manifest.permission.BODY_SENSORS)
-        if (Build.VERSION.SDK_INT >= 33) {
-            wanted.add(Manifest.permission.POST_NOTIFICATIONS)
-            wanted.add("android.permission.BODY_SENSORS_BACKGROUND")
-        }
+        wanted.add(sensorPermission)
+        wanted.add(Manifest.permission.POST_NOTIFICATIONS)
         wanted.add(Manifest.permission.ACTIVITY_RECOGNITION)
-        // Requested as well in case the platform enforces the granular health
-        // permissions. An unrecognised name is simply ignored by the framework.
-        wanted.add("android.permission.health.READ_HEART_RATE")
 
         val missing = wanted.filter {
             checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
@@ -91,10 +93,49 @@ class MainActivity : Activity() {
         }
     }
 
+    /**
+     * Background sensor access is a separate grant from Wear OS 6 on, and
+     * Android only allows asking for it once the foreground grant is in place.
+     * Without it, recording stops delivering samples when the screen goes off.
+     */
+    private fun requestBackgroundIfNeeded() {
+        val bg = if (Build.VERSION.SDK_INT >= 36) {
+            "android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND"
+        } else {
+            "android.permission.BODY_SENSORS_BACKGROUND"
+        }
+        if (hasBodySensors() && checkSelfPermission(bg) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(bg), 101)
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int, permissions: Array<out String>, grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 100) requestBackgroundIfNeeded()
+    }
+
     private fun hasBodySensors(): Boolean =
-        checkSelfPermission(Manifest.permission.BODY_SENSORS) == PackageManager.PERMISSION_GRANTED ||
-            checkSelfPermission("android.permission.health.READ_HEART_RATE") ==
-            PackageManager.PERMISSION_GRANTED
+        checkSelfPermission(sensorPermission) == PackageManager.PERMISSION_GRANTED
+
+    private fun permissionSummary(): String = buildString {
+        val names = listOf(
+            sensorPermission,
+            if (Build.VERSION.SDK_INT >= 36) "android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND"
+            else "android.permission.BODY_SENSORS_BACKGROUND",
+        )
+        names.forEach {
+            val ok = checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED
+            append(it.substringAfterLast('.')).append(if (ok) " granted\n" else " NOT granted\n")
+        }
+    }
+
+    /** Show a result and scroll to it, since it sits below the buttons. */
+    private fun show(text: String) {
+        binding.detail.text = text
+        binding.scroll.post { binding.scroll.smoothScrollTo(0, binding.detail.top) }
+    }
 
     private fun refresh() {
         val running = RecorderService.running
@@ -115,7 +156,9 @@ class MainActivity : Activity() {
         }
 
         if (RecorderService.lastError.isNotEmpty()) {
-            binding.detail.text = RecorderService.lastError
+            if (binding.detail.text.toString() != RecorderService.lastError) {
+                show(RecorderService.lastError)
+            }
         }
     }
 
@@ -124,6 +167,11 @@ class MainActivity : Activity() {
         val ecg = SensorCatalog.findEcg(sensorManager)
         val text = buildString {
             append("PPG: ").append(ppg?.stringType ?: "NOT FOUND").append('\n')
+            SensorCatalog.ppgCandidates(sensorManager).forEach {
+                append("  candidate: ").append(it.name)
+                append(if (it.isWakeUpSensor) " (wake)" else "").append('\n')
+            }
+            append(permissionSummary())
             append("ECG: ").append(ecg?.stringType ?: "NOT FOUND").append('\n')
             append("red=").append(prefs.redChannel)
             append(" ir=").append(prefs.irChannel)
@@ -136,73 +184,113 @@ class MainActivity : Activity() {
                 append(SensorCatalog.describe(it)).append("\n\n")
             }
         }
-        binding.detail.text = text
+        show(text)
     }
 
     /**
-     * Collects 30 seconds of raw PPG, scores every slot and stores the best
-     * guess at which slots are red, infrared and green. Keep the watch still
-     * and worn snugly while this runs.
+     * Listens on every PPG-like sensor for 30 seconds, reports how many events
+     * each delivered, remembers the one that worked, and scores its slots to
+     * find red, infrared and green. Keep the watch still and snug meanwhile.
      */
     private fun probeChannels() {
-        val sensor = SensorCatalog.findPpg(sensorManager)
-        if (sensor == null) {
-            binding.detail.text = "No raw PPG sensor found on this device."
+        val candidates = SensorCatalog.ppgCandidates(sensorManager)
+        if (candidates.isEmpty()) {
+            show("No PPG-like sensor on this device.")
             return
         }
         if (!hasBodySensors()) {
-            binding.detail.text = "Body sensor permission not granted."
+            show("Body sensor permission not granted.\n" + permissionSummary())
             requestPermissions()
             return
         }
 
-        val delayUs = if (sensor.minDelay > 0) sensor.minDelay else 10_000
-        val rateHz = 1_000_000.0 / delayUs
-        var probe: ChannelProbe? = null
-        binding.btnProbe.isEnabled = false
-        binding.detail.text = "Probing, hold still for 30 s..."
+        class Tap(val sensor: Sensor) : SensorEventListener {
+            var registered = false
+            var events = 0L
+            var firstNs = 0L
+            var lastNs = 0L
+            var width = 0
+            var probe: ChannelProbe? = null
+            val buffer = ArrayList<FloatArray>(4096)
 
-        val listener = object : SensorEventListener {
             override fun onSensorChanged(event: SensorEvent) {
-                if (probe == null) {
-                    probe = ChannelProbe(event.values.size, rateHz)
+                if (events == 0L) {
+                    firstNs = event.timestamp
+                    width = event.values.size
                 }
-                probe?.add(event.values, event.values.size)
+                lastNs = event.timestamp
+                events++
+                if (buffer.size < 6000) buffer.add(event.values.copyOf())
             }
 
             override fun onAccuracyChanged(s: Sensor?, a: Int) = Unit
+
+            fun rateHz(): Double =
+                if (events > 1 && lastNs > firstNs) (events - 1) * 1e9 / (lastNs - firstNs) else 0.0
         }
 
-        sensorManager.registerListener(listener, sensor, delayUs)
+        val taps = candidates.map { Tap(it) }
+        taps.forEach {
+            it.registered = sensorManager.registerListener(
+                it, it.sensor, SensorManager.SENSOR_DELAY_FASTEST, 0,
+            )
+        }
+
+        binding.btnProbe.isEnabled = false
+        show(buildString {
+            append("Probing ${taps.size} sensor(s), hold still 30 s\n")
+            taps.forEach {
+                append(if (it.registered) "registered: " else "REFUSED: ")
+                append(it.sensor.name)
+                append(if (it.sensor.isWakeUpSensor) " (wake)" else "").append('\n')
+            }
+        })
+
         ui.postDelayed({
-            sensorManager.unregisterListener(listener)
+            taps.forEach { sensorManager.unregisterListener(it) }
             binding.btnProbe.isEnabled = true
-            val p = probe
-            if (p == null || p.samples() < 64) {
-                binding.detail.text = "Probe got no data. Samples: ${p?.samples() ?: 0}"
+
+            val report = StringBuilder()
+            taps.forEach {
+                report.append(if (it.registered) "" else "REFUSED ")
+                report.append(it.sensor.name)
+                report.append(if (it.sensor.isWakeUpSensor) " (wake)" else "")
+                report.append("\n  ").append(it.sensor.stringType)
+                report.append("\n  events=").append(it.events)
+                report.append(String.format(" rate=%.0fHz width=%d\n", it.rateHz(), it.width))
+            }
+
+            val best = taps.filter { it.events >= 64 }.maxByOrNull { it.events }
+            if (best == null) {
+                show("No PPG events from any sensor.\n\n$report\n" + permissionSummary() +
+                    "\nWatch on wrist? Green lights on underside?")
                 return@postDelayed
             }
-            val stats = p.analyse()
-            val (red, ir, green) = p.assign(stats)
+
+            prefs.ppgSensorKey = SensorCatalog.key(best.sensor)
+            val probe = ChannelProbe(best.width, best.rateHz())
+            best.buffer.forEach { probe.add(it, it.size) }
+            val stats = probe.analyse()
+            val (red, ir, green) = probe.assign(stats)
             prefs.saveChannels(red, ir, green)
 
-            binding.detail.text = buildString {
-                append("samples=").append(p.samples())
-                append(" rate~").append(String.format("%.0f", rateHz)).append("Hz\n")
+            show(buildString {
+                append("Using ").append(best.sensor.name).append("\n")
                 append("red=").append(red).append(" ir=").append(ir)
                 append(" green=").append(green).append("\n\n")
+                append(report).append('\n')
                 append("ch      DC        PI%    Hz\n")
-                stats.forEach { s ->
+                stats.forEach { st ->
                     append(String.format(
                         "%2d %11.0f %7.3f %5.2f%s\n",
-                        s.index, s.dc, s.perfusionIndex, s.dominantHz,
-                        if (!s.active) " off" else ""
+                        st.index, st.dc, st.perfusionIndex, st.dominantHz,
+                        if (!st.active) " off" else ""
                     ))
                 }
                 append("\nPI is perfusion index, AC/DC as a percentage.\n")
                 append("Hz is the dominant pulse frequency in that slot.\n")
                 append("Slots marked off are not driven.")
-            }
+            })
         }, 30_000)
     }
 }

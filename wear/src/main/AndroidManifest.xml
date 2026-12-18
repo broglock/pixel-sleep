@@ -4,20 +4,18 @@
 
     <uses-feature android:name="android.hardware.type.watch" />
 
-    <!-- Raw vendor PPG and the stock heart-rate sensor are body sensors.
-         BODY_SENSORS is the permission that works while targetSdk is 35. -->
-    <uses-permission android:name="android.permission.BODY_SENSORS" />
-    <uses-permission android:name="android.permission.BODY_SENSORS_BACKGROUND" />
-
-    <!-- Declared as well so the app keeps working if the platform enforces the
-         granular health permissions regardless of targetSdk. Harmless if the
-         system does not recognise them. -->
-    <uses-permission android:name="android.permission.health.READ_HEART_RATE"
-        tools:ignore="UnknownPermission" />
-    <uses-permission android:name="android.permission.health.READ_OXYGEN_SATURATION"
-        tools:ignore="UnknownPermission" />
-    <uses-permission android:name="android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND"
-        tools:ignore="UnknownPermission" />
+    <!-- Body sensors, which covers the raw vendor PPG sensor. Up to Wear OS 5.1
+         that is BODY_SENSORS; from Wear OS 6 (API 36) it is READ_HEART_RATE,
+         and recording with the screen off also needs the background grant. -->
+    <uses-permission
+        android:name="android.permission.BODY_SENSORS"
+        android:maxSdkVersion="35" />
+    <uses-permission
+        android:name="android.permission.BODY_SENSORS_BACKGROUND"
+        android:maxSdkVersion="35" />
+    <uses-permission android:name="android.permission.health.READ_HEART_RATE" />
+    <uses-permission android:name="android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND" />
+    <uses-permission android:name="android.permission.health.READ_OXYGEN_SATURATION" />
 
     <uses-permission android:name="android.permission.HIGH_SAMPLING_RATE_SENSORS" />
     <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />

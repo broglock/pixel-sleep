@@ -24,10 +24,16 @@ jobs:
         with:
           gradle-version: "8.13"
 
+      - name: Install the fixed debug signing key
+        # Same certificate on every run, so updates install over the previous
+        # build and the phone and watch apps always match. See signing/README.md.
+        run: |
+          mkdir -p ~/.android
+          cp signing/debug.keystore ~/.android/debug.keystore
+
       - name: Build both modules in one run
-        # One invocation, so both APKs are signed with the same debug key.
         # The Data Layer will not connect a phone and watch app whose
-        # signatures differ, and each runner generates a fresh debug key.
+        # signatures differ; the fixed key above guarantees they match.
         run: gradle :wear:assembleDebug :mobile:assembleDebug --stacktrace
 
       - name: Check both APKs share a package name and signing certificate
@@ -45,6 +51,8 @@ jobs:
           test "$wp" = "$mp" || { echo "package names differ"; exit 1; }
           test "$ws" = "$ms" || { echo "signing certificates differ"; exit 1; }
           echo "Data Layer identity OK"
+          echo "$ws" | grep -qi "82167a7e8444fc68258f074c7ad325a35c3c5b657268e0cb8cec13bbcb8ffeca" \
+            || { echo "APKs not signed with the fixed key in signing/"; exit 1; }
 
       - uses: actions/upload-artifact@v4
         with:

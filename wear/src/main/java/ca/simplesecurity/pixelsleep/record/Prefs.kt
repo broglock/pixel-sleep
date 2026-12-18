@@ -39,6 +39,11 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("calibrated", false)
         set(v) = sp.edit().putBoolean("calibrated", v).apply()
 
+    /** SensorCatalog.key of the PPG sensor that delivered events in the last probe. */
+    var ppgSensorKey: String
+        get() = sp.getString("ppg_sensor_key", "").orEmpty()
+        set(v) = sp.edit().putString("ppg_sensor_key", v).apply()
+
     fun channelsKnown(): Boolean = redChannel >= 0 && irChannel >= 0
 
     fun saveChannels(red: Int, ir: Int, green: Int) {

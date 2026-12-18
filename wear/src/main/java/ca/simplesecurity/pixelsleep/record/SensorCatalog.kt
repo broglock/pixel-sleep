@@ -37,6 +37,28 @@ object SensorCatalog {
         }
     }
 
+    /**
+     * Every sensor that might be the raw optical stream. A watch can publish a
+     * wake-up and a non-wake-up variant, or the same front end under two names,
+     * and only one may actually deliver events to an app.
+     */
+    fun ppgCandidates(sm: SensorManager): List<Sensor> = all(sm).filter { s ->
+        val name = s.name.lowercase()
+        val type = s.stringType.orEmpty().lowercase()
+        name.contains("ppg") || type.contains("ppg") || name.contains("afe495")
+    }
+
+    /** The PPG sensor that delivered during the last probe, if it is still present. */
+    fun findPpg(sm: SensorManager, rememberedName: String?): Sensor? {
+        if (!rememberedName.isNullOrEmpty()) {
+            ppgCandidates(sm).firstOrNull { key(it) == rememberedName }?.let { return it }
+        }
+        return findPpg(sm)
+    }
+
+    /** Stable identity for a sensor across launches. */
+    fun key(s: Sensor): String = "${s.name}|${s.stringType}|${s.isWakeUpSensor}"
+
     fun findEcg(sm: SensorManager): Sensor? {
         byStringType(sm, ECG_STRING_TYPE)?.let { return it }
         return all(sm).firstOrNull { s ->

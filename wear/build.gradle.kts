@@ -5,17 +5,18 @@ plugins {
 
 android {
     namespace = "ca.simplesecurity.pixelsleep"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         // Shared with :mobile. See the Data Layer identity note in
         // gradle.properties before changing this.
         applicationId = providers.gradleProperty("pixelsleep.applicationId").get()
         minSdk = 34
-        // Deliberately 35, not 36. Targeting API 36 switches the platform to
-        // granular android.permission.health.* enforcement and BODY_SENSORS
-        // stops granting access to the raw vendor PPG sensor.
-        targetSdk = 35
+        // API 36. Wear OS 6 and later grant body-sensor access, including the
+        // raw vendor PPG sensor, through android.permission.health.READ_HEART_RATE.
+        // Targeting 35 and asking for BODY_SENSORS registered the sensor but
+        // delivered no events on a Pixel Watch 5 running Wear OS 7.
+        targetSdk = 36
         versionCode = 1
         versionName = "0.1.0"
     }
