@@ -24,13 +24,6 @@ jobs:
         with:
           gradle-version: "8.13"
 
-      - name: Install the fixed debug signing key
-        # Same certificate on every run, so updates install over the previous
-        # build and the phone and watch apps always match. See signing/README.md.
-        run: |
-          mkdir -p ~/.android
-          cp signing/debug.keystore ~/.android/debug.keystore
-
       - name: Build both modules in one run
         # The Data Layer will not connect a phone and watch app whose
         # signatures differ; the fixed key above guarantees they match.

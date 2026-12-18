@@ -17,6 +17,19 @@ android {
         versionName = "0.1.0"
     }
 
+    signingConfigs {
+        // Fixed key shared by both modules, so the phone and watch apps always
+        // carry the same certificate and updates install in place. See
+        // signing/README.md. Stated here explicitly because the default
+        // ~/.android/debug.keystore is not reliably picked up on CI runners.
+        getByName("debug") {
+            storeFile = rootProject.file("signing/debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
     buildTypes {
         release { isMinifyEnabled = false }
         debug { isMinifyEnabled = false }
