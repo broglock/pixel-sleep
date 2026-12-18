@@ -179,7 +179,8 @@ two vertical lines at detected sleep onset and conclusion.
 
 
 def html_report(out_html: Path, png: Path, metrics: dict, session_meta: dict,
-                notes: list[str]) -> Path:
+                notes: list[str], how_to_read: str | None = None,
+                caveat: str | None = None) -> Path:
     img_b64 = base64.b64encode(png.read_bytes()).decode("ascii")
 
     def table(d: dict, title: str) -> str:
@@ -228,22 +229,23 @@ def html_report(out_html: Path, png: Path, metrics: dict, session_meta: dict,
 generated {generated}</p>
 
 <div class="caveat">
-Not a medical device and not a diagnostic result. Cardiopulmonary coupling here
-is a reimplementation of the published method from raw wrist PPG, not the
-cleared SleepImage system, and the indices are not interchangeable with a sleep
-study or with SleepImage output. SpO2 is derived from an undocumented sensor
-with coefficients that need calibrating against a reference oximeter before any
-absolute value means anything.
+{caveat or ("Not a medical device and not a diagnostic result. Cardiopulmonary "
+"coupling here is a reimplementation of the published method from raw wrist "
+"PPG, not the cleared SleepImage system, and the indices are not "
+"interchangeable with a sleep study or with SleepImage output. SpO2 is derived "
+"from an undocumented sensor with coefficients that need calibrating against a "
+"reference oximeter before any absolute value means anything.")}
 </div>
 
 <img src="data:image/png;base64,{img_b64}" alt="Sleep spectrogram, stage strip, saturation and movement panels">
 
 <h2>How to read the figure</h2>
-<div class="howto">{HOW_TO_READ.strip()}</div>
+<div class="howto">{(how_to_read or HOW_TO_READ).strip()}</div>
 
 {table(metrics.get('sleep', {}), 'Sleep period')}
-{table(metrics.get('cpc', {}), 'Coupling')}
-{table(metrics.get('oximetry', {}), 'Oximetry')}
+{table(metrics['heart'], 'Heart rate and cycles') if metrics.get('heart') else ''}
+{table(metrics['cpc'], 'Coupling') if metrics.get('cpc') else ''}
+{table(metrics['oximetry'], 'Oximetry') if metrics.get('oximetry') else ''}
 {table(metrics['google'], 'Google Health, same night') if metrics.get('google') else ''}
 {table(metrics.get('signal', {}), 'Signal quality')}
 
@@ -259,3 +261,99 @@ absolute value means anything.
 def write_json(path: Path, metrics: dict) -> Path:
     path.write_text(json.dumps(metrics, indent=2), encoding="utf-8")
     return path
+
+
+def figure_hr(res, period, start_wall_ms: int, out_png: Path,
+              google_track=None) -> Path:
+    """Heart-rate-only night: spectrogram, trace with surges, movement."""
+    n = 4 if google_track is not None else 3
+    ratios = [2.4, 2.0, 1.0] if google_track is None else [2.4, 0.6, 2.0, 1.0]
+    fig, axes = plt.subplots(n, 1, figsize=(12, 8.5), sharex=True,
+                             gridspec_kw={"height_ratios": ratios, "hspace": 0.12})
+    axes = list(axes)
+    fig.patch.set_facecolor("#FAFAFA")
+
+    ax = axes[0]
+    if res.spec_p.size:
+        band = (res.spec_f > 0) & (res.spec_f <= 0.1)
+        z = res.spec_p[:, band].T
+        finite = z[np.isfinite(z) & (z > 0)]
+        if finite.size:
+            floor = np.percentile(finite, 5)
+            z = np.where(np.isfinite(z), np.maximum(z, floor), floor)
+            ax.pcolormesh(res.spec_t / 3600.0, res.spec_f[band], z,
+                          norm=LogNorm(vmin=floor, vmax=z.max()), cmap="magma",
+                          shading="auto")
+        for y in (1 / 120, 1 / 25):
+            ax.axhline(y, color="#FFFFFF", lw=0.6, ls="--", alpha=0.6)
+        ax.text(0.99, 0.024, "apnoea-cycle band", transform=ax.get_yaxis_transform(),
+                color="w", fontsize=8, va="center", ha="right")
+    ax.set_ylabel("cycle frequency (Hz)")
+    ax.set_title("Heart-rate variation spectrogram", loc="left", fontsize=11)
+
+    if google_track is not None:
+        ax = axes.pop(1)
+        from .takeout import STAGE_ORDER
+        lut = ListedColormap(["#ECEFF1"] + [GOOGLE_COLOURS[s] for s in STAGE_ORDER])
+        if res.spec_t.size:
+            _strip(ax, res.spec_t / 3600.0, np.asarray(google_track) + 1, lut, 0,
+                   len(STAGE_ORDER))
+        ax.set_yticks([])
+        ax.set_ylabel("Google", rotation=0, ha="right", va="center")
+
+    ax = axes[1]
+    if res.grid_t.size:
+        ax.plot(res.grid_t / 3600.0, res.hr, lw=0.6, color="#455A64")
+        cyc = [s for s in res.surges if s.cyclic]
+        other = [s for s in res.surges if not s.cyclic]
+        if other:
+            ax.scatter([s.peak_s / 3600.0 for s in other],
+                       [np.interp(s.peak_s, res.grid_t, res.hr) for s in other],
+                       s=8, color="#90A4AE", zorder=3, label="isolated surge")
+        if cyc:
+            ax.scatter([s.peak_s / 3600.0 for s in cyc],
+                       [np.interp(s.peak_s, res.grid_t, res.hr) for s in cyc],
+                       s=10, color="#C62828", zorder=4, label="cyclic surge")
+        ax.legend(loc="upper right", fontsize=8, frameon=False)
+    ax.set_ylabel("heart rate (bpm)")
+
+    ax = axes[2]
+    if period is not None and period.epochs_t.size:
+        ax.fill_between(period.epochs_t / 3600.0, (~period.asleep).astype(float),
+                        step="mid", color="#455A64", alpha=0.7, lw=0)
+        ax.axvline(period.onset_s / 3600.0, color="#2E7D32", lw=1.2)
+        ax.axvline(period.conclusion_s / 3600.0, color="#2E7D32", lw=1.2)
+    ax.set_yticks([])
+    ax.set_ylabel("wake", rotation=0, ha="right", va="center")
+    ax.set_xlabel("hours since recording started")
+
+    fig.savefig(out_png, dpi=130, bbox_inches="tight", facecolor=fig.get_facecolor())
+    plt.close(fig)
+    return out_png
+
+
+HOW_TO_READ_HR = """
+This night was recorded from heart rate and movement only. The Pixel Watch's
+raw optical sensor is reserved for Google's own apps on this firmware, so there
+is no oxygen trace and no breath-by-breath signal here.
+
+The top panel is a spectrogram of heart rate. Time runs left to right. The
+vertical axis is how fast heart rate is rising and falling, not the heart rate
+itself. Brightness between the two dashed lines, cycles of 25 to 120 seconds,
+is the pattern repeated breathing pauses leave: heart rate drifts down during a
+pause and jumps up at the arousal that ends it. A bright band there that lasts
+many minutes is the thing to look at. Brightness near the bottom is slow drift.
+
+The middle panel is the heart-rate trace. Red dots are surges that occurred in
+runs of three or more at apnoea-like spacing; grey dots are isolated surges,
+usually movement or a single arousal. The cyclic-variation index counts the red
+dots per hour of sleep.
+
+The bottom panel marks movement-derived wake, with the vertical lines at sleep
+onset and conclusion.
+
+This is a screen, not a measurement of breathing. It tends to catch moderate
+and severe patterns and miss mild ones, and any event that does not move heart
+rate is invisible to it. For oxygen and breathing events the SleepImage ring is
+the instrument to trust.
+"""

@@ -63,13 +63,24 @@ def activity_counts(accel_t: np.ndarray, accel_xyz: np.ndarray,
     return edges[:-1] + epoch_s / 2.0, counts
 
 
-def score(epochs_t: np.ndarray, counts: np.ndarray) -> SleepPeriod:
+# Activity count, per 30 s epoch at 25 Hz, at which an epoch reads as clearly
+# awake. Measured on a Pixel Watch 3: a still wrist gives about 17 to 24, a
+# person up and moving 76 to 919. With the scoring weights below an epoch tips
+# to wake at three quarters of this value, about 60.
+WAKE_REFERENCE_COUNT = 80.0
+REFERENCE_RATE_HZ = 25.0
+
+
+def score(epochs_t: np.ndarray, counts: np.ndarray,
+          accel_rate_hz: float = REFERENCE_RATE_HZ) -> SleepPeriod:
     if epochs_t.size < 10:
         return SleepPeriod(0.0, 0.0, epochs_t, np.zeros(epochs_t.size, bool))
 
-    # Scale so the weights behave the same regardless of sensor units.
-    ref = np.percentile(counts[counts > 0], 90) if (counts > 0).any() else 1.0
-    a = counts / ref if ref > 0 else counts
+    # A fixed physical reference rather than the night's own percentile: a
+    # relative scale calls any uniformly active recording sleep. Counts are sums
+    # over the epoch, so the reference scales with the sample rate.
+    ref = WAKE_REFERENCE_COUNT * (accel_rate_hz / REFERENCE_RATE_HZ)
+    a = counts / ref
 
     w = np.array([0.04, 0.20, 1.00, 0.20, 0.04])
     pad = np.pad(a, (2, 2), mode="edge")

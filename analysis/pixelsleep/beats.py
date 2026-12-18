@@ -113,9 +113,12 @@ def motion_mask(accel_t: np.ndarray, accel_xyz: np.ndarray, grid_t: np.ndarray,
     sliding 10 s window, which separates a still wrist from a turn or a reach
     without being thrown off by the orientation of the arm.
 
-    The threshold is taken from the night itself rather than fixed, because the
-    noise floor depends on how tightly the watch is worn. A fixed value either
-    masks a loose-strapped night almost entirely or lets a restless one through.
+    The threshold adapts to the night's own noise floor, because that depends on
+    how the watch is worn, but it is clamped to a physical range. A still wrist
+    reads about 0.016 m/s^2; deliberate movement reads 0.15 and up. Without the
+    upper clamp, a recording that is active throughout raises its own median so
+    far that nothing counts as movement: a six-minute awake test on a Pixel
+    Watch 3 had a median of 0.79 and flagged almost nothing.
     """
     if accel_t.size == 0:
         return np.zeros(grid_t.size, dtype=bool)
@@ -132,7 +135,7 @@ def motion_mask(accel_t: np.ndarray, accel_xyz: np.ndarray, grid_t: np.ndarray,
 
     if threshold is None:
         quiet = np.median(act)
-        threshold = max(4.0 * quiet, 0.02)
+        threshold = float(np.clip(4.0 * quiet, 0.02, 0.15))
 
     return np.interp(grid_t, block_t, act, left=act[0], right=act[-1]) > threshold
 

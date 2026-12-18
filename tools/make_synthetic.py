@@ -106,6 +106,9 @@ def main() -> int:
     ap.add_argument("out", help="session directory to create")
     ap.add_argument("--hours", type=float, default=3.0)
     ap.add_argument("--seed", type=int, default=7)
+    ap.add_argument("--no-ppg", action="store_true",
+                    help="write heart rate and movement only, as a Pixel Watch on "
+                         "current firmware delivers to third-party apps")
     ap.add_argument("--start", default=None,
                     help="UTC start time, e.g. 2025-12-26T18:12:30Z, so the "
                          "session lines up with a real Takeout night")
@@ -156,6 +159,24 @@ def main() -> int:
     else:
         wall0 = 1_766_000_000_000
     chunk = int(FS_PPG * 600)  # ten minutes per chunk
+
+    # Heart rate as the watch's own sensor reports it: smoothed over roughly
+    # ten seconds, rounded to whole bpm, one value every 1.92 s.
+    ibi = np.diff(beat_t)
+    inst = 60.0 / ibi
+    t_hr = np.arange(2.0, total_s, 1.92)
+    smooth = np.array([inst[(beat_t[1:] > x - 10) & (beat_t[1:] <= x)].mean()
+                       if ((beat_t[1:] > x - 10) & (beat_t[1:] <= x)).any() else np.nan
+                       for x in t_hr])
+    with gzip.open(out / "hr.csv.gz", "wt", encoding="ascii") as fh:
+        fh.write("# synthetic HeartRate | bpm\n")
+        fh.write("ts_ns,accuracy,n,values\n")
+        for x, v in zip(t_hr, smooth):
+            if np.isfinite(v):
+                fh.write(f"{int(x * 1e9)},3,1,{int(round(v))}\n")
+
+    if args.no_ppg:
+        n_ppg = 0
 
     with gzip.open(out / "ppg.csv.gz", "wt", encoding="ascii") as fh:
         fh.write("# synthetic AFE4950-style frame | slots 0-15\n")

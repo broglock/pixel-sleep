@@ -16,8 +16,100 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from pixelsleep import (beats, channels, cpc, oximetry, report, session,
-                        sleepwake, takeout)
+from pixelsleep import (beats, channels, cpc, hrcycles, oximetry, report,
+                        session, sleepwake, takeout)
+
+
+HR_CAVEAT = ("Not a medical device and not a diagnostic result. Recorded from "
+             "heart rate and movement only, because the Pixel Watch reserves its "
+             "raw optical sensor for Google's apps. There is no oxygen measurement "
+             "here, and the cyclic-variation index is a screen for repeated "
+             "breathing-related heart-rate swings, not an apnoea-hypopnoea index.")
+
+
+def run_hr_mode(args, sess, notes: list[str]) -> int:
+    """Heart rate every ~2 s plus movement: sleep period and cyclic variation."""
+    hrs = sess.stream("hr")
+    accel = sess.stream("accel")
+    if hrs is None or hrs.values.size == 0:
+        print("No heart-rate stream either. Nothing to analyse.", file=sys.stderr)
+        return 1
+
+    hr = hrcycles.from_stream(hrs.t, hrs.values, hrs.accuracy)
+    print(f"\nheart rate: {hr.t.size} usable readings, every "
+          f"{np.median(np.diff(hr.t)):.2f} s")
+
+    if accel is not None and accel.values.size:
+        ep_t, counts = sleepwake.activity_counts(accel.t, accel.values)
+        period = sleepwake.score(ep_t, counts, accel.rate_hz)
+    else:
+        period = sleepwake.SleepPeriod(float(hr.t[0]), float(hr.t[-1]),
+                                       np.empty(0), np.empty(0, bool))
+        notes.append("No accelerometer stream, so the sleep period is the whole "
+                     "recording.")
+    sleep_h = period.total_sleep_h or period.duration_h or (hr.t[-1] - hr.t[0]) / 3600.0
+
+    moving = None
+    if accel is not None and accel.values.size:
+        moving = lambda ts: beats.motion_mask(accel.t, accel.values, ts)
+    else:
+        notes.append("No accelerometer, so heart-rate surges caused by movement "
+                     "cannot be told apart from arousals.")
+    res = hrcycles.analyse(hr, moving=moving)
+    heart = hrcycles.summarise(res, period.onset_s, period.conclusion_s, sleep_h)
+    if res.spec_t.size == 0:
+        notes.append(f"Shorter than one {hrcycles.SPECTRO_WINDOW_S // 60}-minute "
+                     "spectrogram window, so the spectrogram is empty.")
+    if sleep_h < 1.0:
+        notes.append("Less than an hour of sleep detected. Per-hour indices from a "
+                     "recording this short are not meaningful.")
+
+    sleep_metrics = {
+        "sleep_onset_h": round(period.onset_s / 3600.0, 2),
+        "sleep_conclusion_h": round(period.conclusion_s / 3600.0, 2),
+        "time_in_bed_h": round(period.duration_h, 2),
+        "total_sleep_time_h": round(period.total_sleep_h, 2),
+        "sleep_efficiency_pct": period.efficiency_pct,
+        "waso_min": period.waso_min,
+    }
+    signal_metrics = {
+        "mode": "heart rate and movement",
+        "hr_readings": int(hrs.values.shape[0]),
+        "hr_readings_usable": int(hr.t.size),
+        "hr_interval_s": round(float(np.median(np.diff(hrs.t))), 2) if hrs.t.size > 1 else None,
+        "accel_rate_hz": round(accel.rate_hz, 1) if accel is not None else None,
+    }
+    metrics = {"session": sess.meta.get("session_id", Path(args.session).name),
+               "device": sess.meta.get("device_model", ""),
+               "sleep": sleep_metrics, "heart": heart, "signal": signal_metrics}
+
+    google_track = None
+    if args.takeout:
+        sessions = takeout.load(args.takeout)
+        matched = takeout.match(sessions, sess.start_wall_ms,
+                                sess.duration_s or float(hr.t[-1] - hr.t[0]))
+        if matched is None:
+            notes.append(f"No Takeout session overlapped this recording "
+                         f"({len(sessions)} loaded).")
+        elif res.spec_t.size:
+            google_track = takeout.stage_track(matched, sess.start_wall_ms, res.spec_t)
+            metrics["google"] = {"sleep_id": matched.sleep_id,
+                                 "minutes_asleep": matched.minutes_asleep,
+                                 **(matched.score or {})}
+
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    stem = metrics["session"]
+    png = report.figure_hr(res, period, sess.start_wall_ms, out / f"{stem}.png",
+                           google_track=google_track)
+    report.write_json(out / f"{stem}.json", metrics)
+    html = report.html_report(out / f"{stem}.html", png, metrics, sess.meta, notes,
+                              how_to_read=report.HOW_TO_READ_HR, caveat=HR_CAVEAT)
+    print(f"\nwrote {png}\nwrote {html}\n\n--- summary ---")
+    for group in ("sleep", "heart"):
+        for k, v in metrics[group].items():
+            print(f"  {k:30} {v}")
+    return 0
 
 
 def main() -> int:
@@ -47,8 +139,8 @@ def main() -> int:
     ppg = sess.stream("ppg")
     accel = sess.stream("accel")
     if ppg is None or ppg.values.size == 0:
-        print("\nNo PPG stream in this session. Nothing to analyse.", file=sys.stderr)
-        return 1
+        print("\nNo raw PPG in this session; analysing heart rate and movement.")
+        return run_hr_mode(args, sess, notes)
 
     fs = ppg.rate_hz
     print(f"\nPPG {ppg.n_channels} slots at {fs:.1f} Hz")
@@ -73,7 +165,7 @@ def main() -> int:
     # Sleep period from movement.
     if accel is not None and accel.values.size:
         ep_t, counts = sleepwake.activity_counts(accel.t, accel.values)
-        period = sleepwake.score(ep_t, counts)
+        period = sleepwake.score(ep_t, counts, accel.rate_hz)
     else:
         period = sleepwake.SleepPeriod(float(ppg.t[0]), float(ppg.t[-1]),
                                        np.empty(0), np.empty(0, bool))
